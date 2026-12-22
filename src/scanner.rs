@@ -126,3 +126,28 @@ pub fn default_pictures_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Photos Library Imports")
 }
+
+fn config_file_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("me.bristow.lightroomimport").join("destination.txt"))
+}
+
+pub fn load_saved_dest_dir() -> Option<PathBuf> {
+    let path = config_file_path()?;
+    let contents = fs::read_to_string(path).ok()?;
+    let trimmed = contents.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+pub fn save_dest_dir(dest: &Path) {
+    let Some(path) = config_file_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, dest.to_string_lossy().as_bytes());
+}

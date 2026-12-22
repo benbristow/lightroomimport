@@ -1,7 +1,10 @@
 use crate::copier::{destination_path_for, spawn_copy_worker, CopyEvent, CopyJob};
 use crate::formats::{human_bytes, FolderTemplate, MediaKind, TypeFilter};
 use crate::metadata::{load_preview_image, to_color_image, DecodedImage};
-use crate::scanner::{default_pictures_dir, detect_volumes, scan_directory, PhotoItem, VolumeEntry};
+use crate::scanner::{
+    default_pictures_dir, detect_volumes, load_saved_dest_dir, save_dest_dir, scan_directory,
+    PhotoItem, VolumeEntry,
+};
 use egui::{
     Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Stroke, TextureHandle,
     TextureOptions, Vec2,
@@ -103,7 +106,7 @@ impl ImporterApp {
         let mut app = Self {
             volumes,
             source_dir: auto_source.clone(),
-            dest_dir: default_pictures_dir(),
+            dest_dir: load_saved_dest_dir().unwrap_or_else(default_pictures_dir),
             template: FolderTemplate::YearDate,
             event_name: String::new(),
             type_filter: TypeFilter::All,
@@ -404,35 +407,56 @@ impl ImporterApp {
         ui.set_min_width(280.0);
         ui.set_max_width(296.0);
 
-        ui.vertical(|ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Lightroom Import")
-                        .font(FontId::proportional(20.0))
-                        .strong()
-                        .color(TEXT_PRIMARY),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button("About")
-                        .on_hover_text("About & Attribution")
-                        .clicked()
-                    {
-                        self.show_about = true;
-                    }
-                });
-            });
-            ui.label(
-                RichText::new("SD Card to Date Folder Importer")
-                    .small()
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(8.0);
+        // Pin attribution footer at the bottom before allocating the scrollable body
+        let footer_h = 30.0;
+        let header_h = 54.0;
+        let body_h = (ui.available_height() - footer_h - header_h - 10.0).max(100.0);
 
-            // SOURCE SECTION
+        // Fixed header
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), header_h),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Lightroom Import")
+                            .font(FontId::proportional(20.0))
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button("About")
+                            .on_hover_text("About & Attribution")
+                            .clicked()
+                        {
+                            self.show_about = true;
+                        }
+                    });
+                });
+                ui.label(
+                    RichText::new("SD Card to Date Folder Importer")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
+                ui.add_space(6.0);
+                ui.separator();
+            },
+        );
+
+        // Scrollable middle content (strictly bounded so it never touches the footer)
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), body_h),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("sidebar_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(4.0);
+
+                        // SOURCE SECTION
             ui.horizontal(|ui| {
                 section_title(ui, "SOURCE (SD CARD / FOLDER)");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -524,6 +548,7 @@ impl ImporterApp {
                 .clicked()
             {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    save_dest_dir(&dir);
                     self.dest_dir = dir;
                     self.refresh_duplicates();
                 }
@@ -617,17 +642,20 @@ impl ImporterApp {
                     .size(10.5)
                     .color(TEXT_MUTED),
             );
+            ui.add_space(8.0);
+                    });
+            },
+        );
 
-            ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("By Ben Bristow ·").size(11.0).color(TEXT_MUTED));
-                    ui.hyperlink_to(
-                        RichText::new("ben.bristow.me").size(11.0).color(ACCENT_AMBER),
-                        "https://ben.bristow.me",
-                    );
-                });
-            });
+        // Fixed footer attribution (never overlaps scrolled content)
+        ui.separator();
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("By Ben Bristow ·").size(11.0).color(TEXT_MUTED));
+            ui.hyperlink_to(
+                RichText::new("ben.bristow.me").size(11.0).color(ACCENT_AMBER),
+                "https://ben.bristow.me",
+            );
         });
     }
 
@@ -944,8 +972,10 @@ impl ImporterApp {
 
         ui.horizontal(|ui| {
             // Left: progress bar or ready summary
+            let bar_width = (ui.available_width() - 160.0).max(200.0);
             ui.vertical(|ui| {
-                ui.set_min_width((ui.available_width() - 180.0).max(200.0));
+                ui.set_width(bar_width);
+                ui.set_max_width(bar_width);
                 if self.copy_state.active {
                     let frac = if self.copy_state.bytes_total > 0 {
                         (self.copy_state.bytes_done as f32 / self.copy_state.bytes_total as f32)
