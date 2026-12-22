@@ -1,0 +1,27 @@
+# Rust build output
+/target
+
+# Packaged macOS app & DMG artifacts
+/dist
+*.dmg
+*.app
+*.iconset
+
+# Generated assets (recreated by scripts/package_dmg.sh)
+# Keep AppIcon_1024.png tracked so README.md can render it on GitHub
+/assets/AppIcon.icns
+/assets/dmg_background.png
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.fseventsd
+
+# Editor / local temp files
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

@@ -1,0 +1,23 @@
+[package]
+name = "lightroomimport"
+version = "0.1.0"
+edition = "2021"
+authors = ["Ben Bristow"]
+homepage = "https://ben.bristow.me"
+description = "Native macOS photo importer from SD cards into a Lightroom Classic-style folder structure"
+
+[dependencies]
+eframe = "0.31"
+egui = "0.31"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+kamadak-exif = "0.5"
+rfd = "0.15"
+walkdir = "2"
+chrono = "0.4"
+rayon = "1.10"
+dirs = "6"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

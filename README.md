@@ -1,0 +1,82 @@
+<p align="center">
+  <img src="assets/AppIcon_1024.png" width="128" height="128" alt="Lightroom Import icon" />
+</p>
+
+<h1 align="center">Lightroom Import</h1>
+
+> **⚠️ WARNING: THIS IS AI SLOP.**
+>
+> This entire app was vibe-coded by an AI with minimal human supervision. It compiles, it passes two whole unit tests, and it looks surprisingly nice—which should make you *more* suspicious, not less. Back up your SD card before trusting this with photos you care about. Use entirely at your own risk.
+
+A native Rust macOS desktop app that copies JPG and RAW photos from an SD card into a Lightroom Classic-style date folder structure, packaged as a drag-to-Applications `.dmg` with a custom icon.
+
+<p align="center">
+  <img src="assets/screenshot.jpg" width="880" alt="Lightroom Import screenshot showing OM System ORF thumbnails" />
+</p>
+
+---
+
+## Features (allegedly)
+
+- **SD Card Auto-Detection:** Scans `/Volumes` and highlights volumes with a `DCIM` folder (or pick any folder manually).
+- **RAW + JPG Support:** Recognizes most camera RAW formats, including:
+  - **OM System / Olympus:** `.ORF`, `.ORI`
+  - **Canon:** `.CR2`, `.CR3`, `.CRW`
+  - **Nikon:** `.NEF`, `.NRW`
+  - **Sony:** `.ARW`, `.SR2`, `.SRF`
+  - **Fujifilm:** `.RAF`
+  - **Panasonic / Lumix:** `.RW2`, `.RAW`
+  - **Leica / DNG:** `.RWL`, `.DNG`
+  - **Pentax:** `.PEF`, `.PTX`
+  - **Hasselblad:** `.3FR`, `.FFF`
+  - **Phase One:** `.IIQ`, `.MOS`
+  - **Sigma:** `.X3F`
+  - **Epson / Minolta / Samsung:** `.ERF`, `.MRW`, `.SRW`
+  - Plus `.JPG`/`.JPEG`, `.HEIC`/`.HEIF`, `.TIF`/`.TIFF`, and `.PNG`
+- **Lightroom Classic-Style Folder Templates:**
+  - `YYYY/YYYY-MM-DD` *(default)*
+  - `YYYY/MM/YYYY-MM-DD`
+  - `YYYY/YYYY-MM/YYYY-MM-DD`
+  - `YYYY/YYYY-MM-DD_Event`
+  - `YYYY/MM`
+- **Image Previews & Selection:** Thumbnail grid with parallel embedded-JPEG extraction (plus macOS `sips` fallback), adjustable thumbnail size, format filters (`All`, `RAW + JPG`, `RAW Only`, `JPG Only`), search, Select All/None/RAW/JPG/Invert, duplicate (`IMPORTED`) badges, and a lightbox preview modal with arrow-key navigation.
+- **Copy Engine & Progress Bar:** Streams files to temporary `.part` files and atomically renames them on completion, optional `.XMP` sidecar copy, duplicate skipping, progress bar with ETA, and a cancel button.
+
+## Install
+
+1. Download the latest `LightroomImport-<version>.dmg` from [GitHub Releases](../../releases).
+2. Open the `.dmg` and drag **Lightroom Import** into **Applications**.
+3. Since the app is ad-hoc signed (because AI slop doesn't pay for an Apple Developer certificate), macOS Gatekeeper may complain on first launch—right-click the app and choose **Open**.
+
+## Build Locally (macOS)
+
+Requires Rust (`cargo`), Xcode Command Line Tools (`swift`, `iconutil`, `sips`, `SetFile`), and macOS.
+
+```bash
+# Run unit tests
+cargo test
+
+# Build release app bundle and drag-to-Applications DMG
+./scripts/package_dmg.sh
+```
+
+Output lands at `dist/LightroomImport.dmg` (and `dist/LightroomImport.app`).
+
+## Releases & Automatic Versioning
+
+Pushing to `main` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
+
+1. Computes the next semantic version from Conventional Commits since the last `vX.Y.Z` tag (`BREAKING CHANGE:` / `!:` → major, `feat:` → minor, everything else → patch).
+2. Runs `cargo test`.
+3. Builds `LightroomImport-<version>.dmg` on `macos-latest` and verifies its signature.
+4. Tags the commit and publishes a GitHub Release with `SHA256SUMS.txt`.
+
+You can also trigger a release manually from the **Actions** tab and pick `auto`, `patch`, `minor`, or `major`.
+
+## Attribution
+
+By **Ben Bristow** — [https://ben.bristow.me](https://ben.bristow.me)
+
+---
+
+*Once again: this is certified AI slop. Keep your original SD card until you have verified your copies.*
