@@ -15,10 +15,8 @@ cask "lightroom-import" do
 
   caveats <<~EOS
     Lightroom Import is ad-hoc signed (not notarized with an Apple Developer ID).
-    To install without macOS Gatekeeper blocking first launch, run:
-      brew install --cask --no-quarantine lightroom-import
-
-    Or, if already installed, clear the quarantine attribute manually:
+    On first launch, macOS Gatekeeper may block it. Right-click the app and
+    choose Open, or run:
       xattr -dr com.apple.quarantine /Applications/LightroomImport.app
   EOS
 end

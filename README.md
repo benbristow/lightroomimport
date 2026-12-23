@@ -54,7 +54,13 @@ A native Rust macOS desktop app that copies JPG and RAW photos from an SD card i
 
 ```bash
 brew tap benbristow/lightroomimport https://github.com/benbristow/lightroomimport
-brew install --cask --no-quarantine lightroom-import
+brew install --cask lightroom-import
+```
+
+Since the app is ad-hoc signed, clear macOS Gatekeeper quarantine after installing (or right-click → **Open** on first launch):
+
+```bash
+xattr -dr com.apple.quarantine /Applications/LightroomImport.app
 ```
 
 ### Manual DMG download
