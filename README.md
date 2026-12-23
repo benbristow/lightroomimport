@@ -79,6 +79,12 @@ Pushing to `main` triggers [`.github/workflows/release.yml`](.github/workflows/r
 
 You can also trigger a release manually from the **Actions** tab and pick `auto`, `patch`, `minor`, or `major`.
 
+## Trademark & Affiliation Disclaimer
+
+This project is an independent, unofficial utility and is **not affiliated with, endorsed by, sponsored by, or connected to Adobe Inc.** in any way. **Adobe** and **Lightroom** (including **Lightroom Classic**) are registered trademarks of Adobe Inc. References to "Lightroom Classic-style" describe only the common date-based folder naming convention (`YYYY/YYYY-MM-DD`).
+
+All other camera manufacturer names and trademarks mentioned above (OM System, Olympus, Canon, Nikon, Sony, Fujifilm, Panasonic, Lumix, Leica, Pentax, Hasselblad, Phase One, Sigma, Epson, Minolta, Samsung) belong to their respective owners and are used solely to describe supported file formats.
+
 ## Attribution
 
 By **Ben Bristow** — [https://ben.bristow.me](https://ben.bristow.me)
