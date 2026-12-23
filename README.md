@@ -54,6 +54,7 @@ A native Rust macOS desktop app that copies JPG and RAW photos from an SD card i
 
 ```bash
 brew tap benbristow/lightroomimport https://github.com/benbristow/lightroomimport
+brew trust benbristow/lightroomimport
 brew install --cask lightroom-import
 ```
 
