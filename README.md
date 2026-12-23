@@ -4,6 +4,12 @@
 
 <h1 align="center">Lightroom Import</h1>
 
+<p align="center">
+  <a href="https://github.com/benbristow/lightroomimport/actions/workflows/release.yml">
+    <img src="https://github.com/benbristow/lightroomimport/actions/workflows/release.yml/badge.svg" alt="Release" />
+  </a>
+</p>
+
 > **⚠️ WARNING: THIS IS AI SLOP.**
 >
 > This entire app was vibe-coded by an AI with minimal human supervision. It compiles, it passes two whole unit tests, and it looks surprisingly nice—which should make you *more* suspicious, not less. Back up your SD card before trusting this with photos you care about. Use entirely at your own risk.
