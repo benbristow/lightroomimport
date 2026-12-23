@@ -1,4 +1,4 @@
-use crate::formats::{classify_extension, format_badge, MediaKind};
+use crate::formats::{classify_extension, format_badge, FolderTemplate, MediaKind, TypeFilter};
 use crate::metadata::read_photo_meta;
 use chrono::{DateTime, Local};
 use std::fs;
@@ -28,6 +28,21 @@ pub struct PhotoItem {
     pub is_duplicate: bool,
 }
 
+fn is_system_volume_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Recovery"
+            | "Preboot"
+            | "VM"
+            | "Update"
+            | "xART"
+            | "iSCPreboot"
+            | "Hardware"
+            | "Macintosh HD"
+            | "Macintosh HD - Data"
+    ) || name.starts_with('.')
+}
+
 /// Discovers mounted volumes under `/Volumes` on macOS, prioritizing volumes with a `DCIM` directory.
 pub fn detect_volumes() -> Vec<VolumeEntry> {
     let mut volumes = Vec::new();
@@ -50,6 +65,9 @@ pub fn detect_volumes() -> Vec<VolumeEntry> {
                 }
             }
             let has_dcim = path.join("DCIM").is_dir() || path.join("dcim").is_dir();
+            if !has_dcim && is_system_volume_name(&name) {
+                continue;
+            }
             volumes.push(VolumeEntry {
                 name,
                 path,
@@ -127,27 +145,172 @@ pub fn default_pictures_dir() -> PathBuf {
         .join("Photos Library Imports")
 }
 
-fn config_file_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("me.bristow.lightroomimport").join("destination.txt"))
+#[derive(Debug, Clone)]
+pub struct AppSettings {
+    pub dest_dir: PathBuf,
+    pub template: FolderTemplate,
+    pub type_filter: TypeFilter,
+    pub skip_duplicates: bool,
+    pub copy_xmp_sidecars: bool,
+    pub auto_eject: bool,
+    pub thumb_size: f32,
 }
 
-pub fn load_saved_dest_dir() -> Option<PathBuf> {
-    let path = config_file_path()?;
-    let contents = fs::read_to_string(path).ok()?;
-    let trimmed = contents.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(trimmed))
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            dest_dir: default_pictures_dir(),
+            template: FolderTemplate::YearDate,
+            type_filter: TypeFilter::All,
+            skip_duplicates: true,
+            copy_xmp_sidecars: true,
+            auto_eject: false,
+            thumb_size: 168.0,
+        }
     }
 }
 
-pub fn save_dest_dir(dest: &Path) {
-    let Some(path) = config_file_path() else {
+fn config_dir_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("me.bristow.lightroomimport"))
+}
+
+fn settings_file_path() -> Option<PathBuf> {
+    config_dir_path().map(|d| d.join("settings.txt"))
+}
+
+fn legacy_dest_file_path() -> Option<PathBuf> {
+    config_dir_path().map(|d| d.join("destination.txt"))
+}
+
+pub fn load_settings() -> AppSettings {
+    let mut settings = AppSettings::default();
+
+    // Legacy fallback if only destination.txt exists
+    if let Some(legacy) = legacy_dest_file_path() {
+        if let Ok(contents) = fs::read_to_string(legacy) {
+            let trimmed = contents.trim();
+            if !trimmed.is_empty() {
+                settings.dest_dir = PathBuf::from(trimmed);
+            }
+        }
+    }
+
+    let Some(path) = settings_file_path() else {
+        return settings;
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return settings;
+    };
+
+    for line in contents.lines() {
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "dest_dir" if !val.is_empty() => settings.dest_dir = PathBuf::from(val),
+            "template" => {
+                settings.template = match val {
+                    "YearDate" => FolderTemplate::YearDate,
+                    "YearMonthDate" => FolderTemplate::YearMonthDate,
+                    "YearYearMonthDate" => FolderTemplate::YearYearMonthDate,
+                    "YearDateWithEvent" => FolderTemplate::YearDateWithEvent,
+                    "YearMonth" => FolderTemplate::YearMonth,
+                    _ => settings.template,
+                };
+            }
+            "type_filter" => {
+                settings.type_filter = match val {
+                    "All" => TypeFilter::All,
+                    "RawAndJpg" => TypeFilter::RawAndJpg,
+                    "RawOnly" => TypeFilter::RawOnly,
+                    "JpgOnly" => TypeFilter::JpgOnly,
+                    _ => settings.type_filter,
+                };
+            }
+            "skip_duplicates" => settings.skip_duplicates = val == "true",
+            "copy_xmp_sidecars" => settings.copy_xmp_sidecars = val == "true",
+            "auto_eject" => settings.auto_eject = val == "true",
+            "thumb_size" => {
+                if let Ok(sz) = val.parse::<f32>() {
+                    settings.thumb_size = sz.clamp(115.0, 260.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    settings
+}
+
+pub fn save_settings(settings: &AppSettings) {
+    let Some(path) = settings_file_path() else {
         return;
     };
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(path, dest.to_string_lossy().as_bytes());
+    let template = match settings.template {
+        FolderTemplate::YearDate => "YearDate",
+        FolderTemplate::YearMonthDate => "YearMonthDate",
+        FolderTemplate::YearYearMonthDate => "YearYearMonthDate",
+        FolderTemplate::YearDateWithEvent => "YearDateWithEvent",
+        FolderTemplate::YearMonth => "YearMonth",
+    };
+    let type_filter = match settings.type_filter {
+        TypeFilter::All => "All",
+        TypeFilter::RawAndJpg => "RawAndJpg",
+        TypeFilter::RawOnly => "RawOnly",
+        TypeFilter::JpgOnly => "JpgOnly",
+    };
+    let body = format!(
+        "dest_dir={}\ntemplate={}\ntype_filter={}\nskip_duplicates={}\ncopy_xmp_sidecars={}\nauto_eject={}\nthumb_size={:.0}\n",
+        settings.dest_dir.to_string_lossy(),
+        template,
+        type_filter,
+        settings.skip_duplicates,
+        settings.copy_xmp_sidecars,
+        settings.auto_eject,
+        settings.thumb_size,
+    );
+    let _ = fs::write(path, body.as_bytes());
+}
+
+/// If `path` resides on a mounted volume under `/Volumes/<name>`, returns `/Volumes/<name>`.
+pub fn find_volume_for_path(path: &Path) -> Option<PathBuf> {
+    let mut comps = path.components();
+    let first = comps.next()?.as_os_str();
+    let second = comps.next()?.as_os_str();
+    let third = comps.next()?.as_os_str();
+    if first == "/" && second == "Volumes" && !third.is_empty() {
+        Some(PathBuf::from("/Volumes").join(third))
+    } else {
+        None
+    }
+}
+
+/// Safely ejects a mounted macOS volume via `diskutil eject`.
+pub fn eject_volume(volume: &Path) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err("Eject is only supported on macOS".to_string());
+    }
+    let output = std::process::Command::new("/usr/sbin/diskutil")
+        .arg("eject")
+        .arg(volume)
+        .output()
+        .map_err(|e| format!("Failed to run diskutil: {}", e))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        Err(if detail.is_empty() {
+            "diskutil eject failed".to_string()
+        } else {
+            detail
+        })
+    }
 }

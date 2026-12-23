@@ -6,7 +6,7 @@ mod scanner;
 
 use app::ImporterApp;
 
-const APP_ICON_PNG: &[u8] = include_bytes!("../assets/AppIcon_1024.png");
+pub(crate) const APP_ICON_PNG: &[u8] = include_bytes!("../assets/AppIcon_1024.png");
 
 fn load_app_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(APP_ICON_PNG).ok()?;

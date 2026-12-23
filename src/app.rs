@@ -2,8 +2,8 @@ use crate::copier::{destination_path_for, spawn_copy_worker, CopyEvent, CopyJob}
 use crate::formats::{human_bytes, FolderTemplate, MediaKind, TypeFilter};
 use crate::metadata::{load_preview_image, to_color_image, DecodedImage};
 use crate::scanner::{
-    default_pictures_dir, detect_volumes, load_saved_dest_dir, save_dest_dir, scan_directory,
-    PhotoItem, VolumeEntry,
+    detect_volumes, eject_volume, find_volume_for_path, load_settings, save_settings,
+    scan_directory, AppSettings, PhotoItem, VolumeEntry,
 };
 use egui::{
     Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Stroke, TextureHandle,
@@ -16,6 +16,7 @@ use std::sync::{
     mpsc::{self, Receiver, Sender},
     Arc,
 };
+use std::time::{Duration, Instant};
 
 const BG_DARK: Color32 = Color32::from_rgb(20, 21, 24);
 const BG_PANEL: Color32 = Color32::from_rgb(27, 29, 34);
@@ -44,6 +45,14 @@ enum ScanMsg {
     Done(Vec<PhotoItem>),
 }
 
+enum EjectMsg {
+    Done {
+        volume: PathBuf,
+        result: Result<(), String>,
+        from_auto: bool,
+    },
+}
+
 #[derive(Default)]
 struct CopyProgressState {
     active: bool,
@@ -69,12 +78,16 @@ pub struct ImporterApp {
     type_filter: TypeFilter,
     skip_duplicates: bool,
     copy_xmp_sidecars: bool,
+    auto_eject: bool,
     thumb_size: f32,
     search_query: String,
 
     photos: Vec<PhotoItem>,
     scanning: bool,
     scan_rx: Option<Receiver<ScanMsg>>,
+
+    ejecting: bool,
+    eject_rx: Option<Receiver<EjectMsg>>,
 
     thumb_tx: Sender<ThumbMsg>,
     thumb_rx: Receiver<ThumbMsg>,
@@ -90,6 +103,8 @@ pub struct ImporterApp {
     copy_state: CopyProgressState,
 
     show_about: bool,
+    about_icon_tex: Option<TextureHandle>,
+    last_volume_poll: Instant,
 }
 
 impl ImporterApp {
@@ -102,21 +117,25 @@ impl ImporterApp {
             .iter()
             .find(|v| v.has_dcim)
             .map(|v| v.path.clone());
+        let saved = load_settings();
 
         let mut app = Self {
             volumes,
             source_dir: auto_source.clone(),
-            dest_dir: load_saved_dest_dir().unwrap_or_else(default_pictures_dir),
-            template: FolderTemplate::YearDate,
+            dest_dir: saved.dest_dir,
+            template: saved.template,
             event_name: String::new(),
-            type_filter: TypeFilter::All,
-            skip_duplicates: true,
-            copy_xmp_sidecars: true,
-            thumb_size: 168.0,
+            type_filter: saved.type_filter,
+            skip_duplicates: saved.skip_duplicates,
+            copy_xmp_sidecars: saved.copy_xmp_sidecars,
+            auto_eject: saved.auto_eject,
+            thumb_size: saved.thumb_size,
             search_query: String::new(),
             photos: Vec::new(),
             scanning: false,
             scan_rx: None,
+            ejecting: false,
+            eject_rx: None,
             thumb_tx,
             thumb_rx,
             thumbs: HashMap::new(),
@@ -128,6 +147,8 @@ impl ImporterApp {
             copy_cancel: None,
             copy_state: CopyProgressState::default(),
             show_about: false,
+            about_icon_tex: None,
+            last_volume_poll: Instant::now(),
         };
 
         if let Some(src) = auto_source {
@@ -137,8 +158,103 @@ impl ImporterApp {
         app
     }
 
+    fn persist_settings(&self) {
+        save_settings(&AppSettings {
+            dest_dir: self.dest_dir.clone(),
+            template: self.template,
+            type_filter: self.type_filter,
+            skip_duplicates: self.skip_duplicates,
+            copy_xmp_sidecars: self.copy_xmp_sidecars,
+            auto_eject: self.auto_eject,
+            thumb_size: self.thumb_size,
+        });
+    }
+
     fn refresh_volumes(&mut self) {
         self.volumes = detect_volumes();
+        self.last_volume_poll = Instant::now();
+    }
+
+    fn poll_volumes(&mut self, ctx: &egui::Context) {
+        const POLL_INTERVAL: Duration = Duration::from_millis(1500);
+        if self.last_volume_poll.elapsed() < POLL_INTERVAL {
+            return;
+        }
+        self.last_volume_poll = Instant::now();
+
+        let new_volumes = detect_volumes();
+        let old_paths: HashSet<PathBuf> = self.volumes.iter().map(|v| v.path.clone()).collect();
+        let new_paths: HashSet<PathBuf> = new_volumes.iter().map(|v| v.path.clone()).collect();
+
+        if old_paths == new_paths {
+            return;
+        }
+
+        let added_dcim = new_volumes
+            .iter()
+            .find(|v| v.has_dcim && !old_paths.contains(&v.path))
+            .map(|v| v.path.clone());
+        let added_any = new_volumes
+            .iter()
+            .find(|v| !old_paths.contains(&v.path))
+            .map(|v| v.path.clone());
+
+        self.volumes = new_volumes;
+
+        // If the currently selected volume was unplugged/ejected while idle, clear the grid
+        if !self.copy_state.active {
+            if let Some(current_vol) = self.source_dir.as_deref().and_then(find_volume_for_path) {
+                if !new_paths.contains(&current_vol) {
+                    self.source_dir = None;
+                    self.photos.clear();
+                    self.thumbs.clear();
+                    self.thumbs_in_flight.clear();
+                    self.lightbox_photo_id = None;
+                    self.lightbox_tex = None;
+                }
+            }
+        }
+
+        // Auto-select & scan when an SD card (DCIM) is plugged in, or any volume when nothing is selected
+        if !self.copy_state.active && !self.scanning {
+            if let Some(dcim_path) = added_dcim {
+                self.start_scan(dcim_path, ctx.clone());
+            } else if self.source_dir.is_none() {
+                if let Some(vol_path) = added_any {
+                    self.start_scan(vol_path, ctx.clone());
+                }
+            }
+        }
+
+        ctx.request_repaint();
+    }
+
+    fn start_eject(&mut self, volume: PathBuf, from_auto: bool, ctx: egui::Context) {
+        if self.ejecting {
+            return;
+        }
+        self.ejecting = true;
+        if !from_auto {
+            self.copy_state.status_message = Some(format!(
+                "Ejecting {}…",
+                volume
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("volume")
+            ));
+        }
+
+        let (tx, rx) = mpsc::channel();
+        self.eject_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = eject_volume(&volume);
+            let _ = tx.send(EjectMsg::Done {
+                volume,
+                result,
+                from_auto,
+            });
+            ctx.request_repaint();
+        });
     }
 
     fn start_scan(&mut self, dir: PathBuf, ctx: egui::Context) {
@@ -276,6 +392,7 @@ impl ImporterApp {
 
         // Copy progress events
         let mut copy_done = false;
+        let mut should_auto_eject = false;
         if let Some(rx) = &self.copy_rx {
             while let Ok(ev) = rx.try_recv() {
                 match ev {
@@ -325,6 +442,9 @@ impl ImporterApp {
                                 elapsed_secs, copied_files, skipped_files, error_files
                             )
                         });
+                        if !cancelled && error_files == 0 && self.auto_eject {
+                            should_auto_eject = true;
+                        }
                         copy_done = true;
                     }
                 }
@@ -334,10 +454,82 @@ impl ImporterApp {
             self.copy_rx = None;
             self.copy_cancel = None;
             self.refresh_duplicates();
+            if should_auto_eject {
+                if let Some(vol) = self.source_dir.as_deref().and_then(find_volume_for_path) {
+                    self.start_eject(vol, true, ctx.clone());
+                }
+            }
             ctx.request_repaint();
         }
-        if self.copy_state.active || self.scanning || !self.thumbs_in_flight.is_empty() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+
+        // Eject completion
+        if let Some(rx) = &self.eject_rx {
+            if let Ok(EjectMsg::Done {
+                volume,
+                result,
+                from_auto,
+            }) = rx.try_recv()
+            {
+                self.ejecting = false;
+                self.eject_rx = None;
+                let vol_name = volume
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("volume")
+                    .to_string();
+                match result {
+                    Ok(()) => {
+                        if self
+                            .source_dir
+                            .as_deref()
+                            .and_then(find_volume_for_path)
+                            .as_ref()
+                            == Some(&volume)
+                        {
+                            self.source_dir = None;
+                            self.photos.clear();
+                            self.thumbs.clear();
+                            self.thumbs_in_flight.clear();
+                            self.lightbox_photo_id = None;
+                            self.lightbox_tex = None;
+                        }
+                        self.refresh_volumes();
+                        let note = format!("Ejected {}", vol_name);
+                        self.copy_state.status_message = Some(if from_auto {
+                            match self.copy_state.status_message.take() {
+                                Some(prev) => format!("{} · {}", prev, note),
+                                None => note,
+                            }
+                        } else {
+                            note
+                        });
+                    }
+                    Err(err) => {
+                        let note = format!("Eject failed ({}): {}", vol_name, err);
+                        self.copy_state.status_message = Some(if from_auto {
+                            match self.copy_state.status_message.take() {
+                                Some(prev) => format!("{} · {}", prev, note),
+                                None => note,
+                            }
+                        } else {
+                            note
+                        });
+                    }
+                }
+                ctx.request_repaint();
+            }
+        }
+
+        self.poll_volumes(ctx);
+
+        if self.copy_state.active
+            || self.scanning
+            || self.ejecting
+            || !self.thumbs_in_flight.is_empty()
+        {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(1500));
         }
     }
 
@@ -468,6 +660,8 @@ impl ImporterApp {
             ui.add_space(4.0);
 
             let mut clicked_vol: Option<PathBuf> = None;
+            let mut eject_vol: Option<PathBuf> = None;
+            let can_eject = !self.copy_state.active && !self.ejecting;
             if self.volumes.is_empty() {
                 ui.label(
                     RichText::new("No external volumes detected")
@@ -479,20 +673,90 @@ impl ImporterApp {
                     let is_active = self.source_dir.as_ref() == Some(&vol.path);
                     let badge = if vol.has_dcim { "DCIM" } else { "VOL" };
                     let label = format!("{}  [{}]", vol.name, badge);
-                    let btn = egui::Button::new(
-                        RichText::new(label)
-                            .size(12.5)
-                            .color(if is_active { BG_DARK } else { TEXT_PRIMARY }),
-                    )
-                    .fill(if is_active { ACCENT_AMBER } else { BG_CARD })
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if is_active { ACCENT_AMBER } else { BORDER_SUBTLE },
-                    ))
-                    .min_size(Vec2::new(ui.available_width(), 28.0));
-                    if ui.add(btn).clicked() {
-                        clicked_vol = Some(vol.path.clone());
-                    }
+                    let row_w = ui.available_width();
+                    let eject_w = 28.0;
+                    let gap = 4.0;
+                    let main_w = (row_w - eject_w - gap).max(120.0);
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        let btn = egui::Button::new(
+                            RichText::new(label)
+                                .size(12.5)
+                                .color(if is_active { BG_DARK } else { TEXT_PRIMARY }),
+                        )
+                        .fill(if is_active { ACCENT_AMBER } else { BG_CARD })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if is_active { ACCENT_AMBER } else { BORDER_SUBTLE },
+                        ))
+                        .min_size(Vec2::new(main_w, 28.0));
+                        if ui.add(btn).clicked() {
+                            clicked_vol = Some(vol.path.clone());
+                        }
+
+                        // Inline vector eject button (triangle + bar, avoids missing Unicode glyph)
+                        let (rect, eject_resp) = ui.allocate_exact_size(
+                            Vec2::new(eject_w, 28.0),
+                            if can_eject {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        let bg = if !can_eject {
+                            BG_CARD.gamma_multiply(0.5)
+                        } else if eject_resp.hovered() {
+                            Color32::from_rgb(56, 60, 68)
+                        } else {
+                            BG_CARD
+                        };
+                        let stroke_col = if can_eject && eject_resp.hovered() {
+                            ACCENT_AMBER
+                        } else {
+                            BORDER_SUBTLE
+                        };
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(6), bg);
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(6),
+                            Stroke::new(1.0_f32, stroke_col),
+                            egui::StrokeKind::Inside,
+                        );
+
+                        let icon_col = if !can_eject {
+                            TEXT_MUTED.gamma_multiply(0.45)
+                        } else if eject_resp.hovered() || is_active {
+                            ACCENT_AMBER
+                        } else {
+                            TEXT_MUTED
+                        };
+                        let c = rect.center();
+                        // Triangle pointing up
+                        let tri = vec![
+                            egui::pos2(c.x, c.y - 6.0),
+                            egui::pos2(c.x - 5.5, c.y + 1.0),
+                            egui::pos2(c.x + 5.5, c.y + 1.0),
+                        ];
+                        ui.painter()
+                            .add(egui::Shape::convex_polygon(tri, icon_col, Stroke::NONE));
+                        // Base bar underneath
+                        let bar = egui::Rect::from_min_max(
+                            egui::pos2(c.x - 5.5, c.y + 3.5),
+                            egui::pos2(c.x + 5.5, c.y + 5.5),
+                        );
+                        ui.painter()
+                            .rect_filled(bar, CornerRadius::same(1), icon_col);
+
+                        if eject_resp
+                            .on_hover_text(format!("Eject \"{}\"", vol.name))
+                            .clicked()
+                            && can_eject
+                        {
+                            eject_vol = Some(vol.path.clone());
+                        }
+                    });
                     ui.add_space(2.0);
                 }
             }
@@ -518,7 +782,9 @@ impl ImporterApp {
                 );
             }
 
-            if let Some(dir) = clicked_vol {
+            if let Some(vol) = eject_vol {
+                self.start_eject(vol, false, ctx.clone());
+            } else if let Some(dir) = clicked_vol {
                 self.start_scan(dir, ctx.clone());
             }
 
@@ -548,8 +814,8 @@ impl ImporterApp {
                 .clicked()
             {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    save_dest_dir(&dir);
                     self.dest_dir = dir;
+                    self.persist_settings();
                     self.refresh_duplicates();
                 }
             }
@@ -584,6 +850,7 @@ impl ImporterApp {
                 }
             }
             if template_changed {
+                self.persist_settings();
                 self.refresh_duplicates();
             }
 
@@ -619,20 +886,36 @@ impl ImporterApp {
             // FILE TYPE FILTER
             section_title(ui, "FILE TYPES");
             ui.add_space(4.0);
+            let mut options_changed = false;
             for filter in [
                 TypeFilter::All,
                 TypeFilter::RawAndJpg,
                 TypeFilter::RawOnly,
                 TypeFilter::JpgOnly,
             ] {
-                ui.radio_value(&mut self.type_filter, filter, filter.label());
+                if ui
+                    .radio_value(&mut self.type_filter, filter, filter.label())
+                    .changed()
+                {
+                    options_changed = true;
+                }
             }
 
             ui.add_space(10.0);
             section_title(ui, "OPTIONS");
             ui.add_space(2.0);
-            ui.checkbox(&mut self.skip_duplicates, "Skip existing duplicates");
-            ui.checkbox(&mut self.copy_xmp_sidecars, "Copy matching .XMP sidecars");
+            options_changed |= ui
+                .checkbox(&mut self.skip_duplicates, "Skip existing duplicates")
+                .changed();
+            options_changed |= ui
+                .checkbox(&mut self.copy_xmp_sidecars, "Copy matching .XMP sidecars")
+                .changed();
+            options_changed |= ui
+                .checkbox(&mut self.auto_eject, "Auto-eject SD card after import")
+                .changed();
+            if options_changed {
+                self.persist_settings();
+            }
 
             ui.add_space(10.0);
             ui.separator();
@@ -712,7 +995,12 @@ impl ImporterApp {
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(egui::Slider::new(&mut self.thumb_size, 115.0..=260.0).show_value(false));
+                if ui
+                    .add(egui::Slider::new(&mut self.thumb_size, 115.0..=260.0).show_value(false))
+                    .changed()
+                {
+                    self.persist_settings();
+                }
                 ui.label(RichText::new("Size").small().color(TEXT_MUTED));
                 ui.separator();
                 ui.label(
@@ -1222,6 +1510,21 @@ impl ImporterApp {
         if !self.show_about {
             return;
         }
+        if self.about_icon_tex.is_none() {
+            if let Ok(img) = image::load_from_memory(crate::APP_ICON_PNG) {
+                let resized = img.resize(256, 256, image::imageops::FilterType::Lanczos3);
+                let rgba = resized.to_rgba8();
+                let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                self.about_icon_tex = Some(ctx.load_texture(
+                    "about_app_icon",
+                    color_img,
+                    TextureOptions::LINEAR,
+                ));
+            }
+        }
         let mut open = true;
         egui::Window::new("About Lightroom Import")
             .open(&mut open)
@@ -1231,6 +1534,11 @@ impl ImporterApp {
             .default_width(360.0)
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
+                    if let Some(tex) = &self.about_icon_tex {
+                        ui.add_space(6.0);
+                        ui.add(egui::Image::new(tex).fit_to_exact_size(Vec2::splat(96.0)));
+                        ui.add_space(6.0);
+                    }
                     ui.label(
                         RichText::new("Lightroom Import")
                             .size(18.0)
