@@ -127,6 +127,7 @@ jobs:
           ./scripts/package_dmg.sh
 
       - name: Verify app signature and generate SHA-256 checksum
+        id: checksum
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -135,6 +136,33 @@ jobs:
           cd dist
           shasum -a 256 "LightroomImport-${VERSION}.dmg" > "SHA256SUMS.txt"
           cat "SHA256SUMS.txt"
+          SHA256="$(awk '{print $1}' SHA256SUMS.txt)"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Update Homebrew cask
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA256: ${{ steps.checksum.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, pathlib
+          ver = os.environ["VERSION"]
+          sha = os.environ["SHA256"]
+          p = pathlib.Path("Casks/lightroom-import.rb")
+          text = p.read_text()
+          text, n1 = re.subn(r'^  version "[^"]+"', f'  version "{ver}"', text, count=1, flags=re.M)
+          text, n2 = re.subn(r'^  sha256 (?:"[^"]+"|:no_check)', f'  sha256 "{sha}"', text, count=1, flags=re.M)
+          assert n1 == 1 and n2 == 1, f"Failed to update cask (n1={n1}, n2={n2})"
+          p.write_text(text)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/lightroom-import.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update Homebrew cask to v${VERSION} [skip ci]"
+            git push origin HEAD:main
+          fi
 
       - name: Create and push git tag
         env:
