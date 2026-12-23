@@ -1,4 +1,7 @@
-use crate::copier::{destination_path_for, spawn_copy_worker, CopyEvent, CopyJob};
+use crate::copier::{
+    destination_path_for, spawn_copy_worker, spawn_export_jpg_worker, CopyEvent, CopyJob,
+    ExportJpgJob,
+};
 use crate::formats::{human_bytes, FolderTemplate, MediaKind, TypeFilter};
 use crate::metadata::{load_preview_image, to_color_image, DecodedImage};
 use crate::scanner::{
@@ -56,6 +59,7 @@ enum EjectMsg {
 #[derive(Default)]
 struct CopyProgressState {
     active: bool,
+    is_export: bool,
     completed_files: usize,
     total_files: usize,
     copied_files: usize,
@@ -80,6 +84,7 @@ pub struct ImporterApp {
     copy_xmp_sidecars: bool,
     auto_eject: bool,
     thumb_size: f32,
+    jpg_quality: u8,
     search_query: String,
 
     photos: Vec<PhotoItem>,
@@ -130,6 +135,7 @@ impl ImporterApp {
             copy_xmp_sidecars: saved.copy_xmp_sidecars,
             auto_eject: saved.auto_eject,
             thumb_size: saved.thumb_size,
+            jpg_quality: saved.jpg_quality,
             search_query: String::new(),
             photos: Vec::new(),
             scanning: false,
@@ -167,6 +173,7 @@ impl ImporterApp {
             copy_xmp_sidecars: self.copy_xmp_sidecars,
             auto_eject: self.auto_eject,
             thumb_size: self.thumb_size,
+            jpg_quality: self.jpg_quality,
         });
     }
 
@@ -431,7 +438,24 @@ impl ImporterApp {
                         self.copy_state.error_files = error_files;
                         self.copy_state.elapsed_secs = elapsed_secs;
                         self.copy_state.last_errors = errors;
-                        self.copy_state.status_message = Some(if cancelled {
+                        let is_export = self.copy_state.is_export;
+                        self.copy_state.status_message = Some(if is_export {
+                            if cancelled {
+                                format!(
+                                    "Export cancelled — exported {}, skipped {}, errors {}",
+                                    copied_files, skipped_files, error_files
+                                )
+                            } else {
+                                format!(
+                                    "Exported {} JPG{} in {:.1}s — skipped {}, errors {}",
+                                    copied_files,
+                                    if copied_files == 1 { "" } else { "s" },
+                                    elapsed_secs,
+                                    skipped_files,
+                                    error_files
+                                )
+                            }
+                        } else if cancelled {
                             format!(
                                 "Import cancelled — copied {}, skipped {}, errors {}",
                                 copied_files, skipped_files, error_files
@@ -442,7 +466,7 @@ impl ImporterApp {
                                 elapsed_secs, copied_files, skipped_files, error_files
                             )
                         });
-                        if !cancelled && error_files == 0 && self.auto_eject {
+                        if !is_export && !cancelled && error_files == 0 && self.auto_eject {
                             should_auto_eject = true;
                         }
                         copy_done = true;
@@ -589,6 +613,44 @@ impl ImporterApp {
                 event_name: self.event_name.clone(),
                 skip_duplicates: self.skip_duplicates,
                 copy_xmp_sidecars: self.copy_xmp_sidecars,
+            },
+            tx,
+            cancel,
+        );
+    }
+
+    fn start_export_jpgs(&mut self, output_dir: PathBuf) {
+        let selected_items: Vec<PhotoItem> = self
+            .photos
+            .iter()
+            .filter(|p| p.selected && self.type_filter.matches(p.kind))
+            .cloned()
+            .collect();
+        if selected_items.is_empty() || self.copy_state.active {
+            return;
+        }
+
+        let total_files = selected_items.len();
+        let bytes_total = selected_items.iter().map(|i| i.size_bytes).sum();
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        self.copy_state = CopyProgressState {
+            active: true,
+            is_export: true,
+            total_files,
+            bytes_total,
+            ..Default::default()
+        };
+        self.copy_rx = Some(rx);
+        self.copy_cancel = Some(cancel.clone());
+
+        spawn_export_jpg_worker(
+            ExportJpgJob {
+                items: selected_items,
+                output_dir,
+                quality: self.jpg_quality,
+                skip_existing: self.skip_duplicates,
             },
             tx,
             cancel,
@@ -913,6 +975,22 @@ impl ImporterApp {
             options_changed |= ui
                 .checkbox(&mut self.auto_eject, "Auto-eject SD card after import")
                 .changed();
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("JPG quality: {}%", self.jpg_quality))
+                        .size(11.0)
+                        .color(TEXT_MUTED),
+                );
+                let mut q = self.jpg_quality as u32;
+                if ui
+                    .add(egui::Slider::new(&mut q, 50..=100).show_value(false))
+                    .changed()
+                {
+                    self.jpg_quality = q as u8;
+                    options_changed = true;
+                }
+            });
             if options_changed {
                 self.persist_settings();
             }
@@ -1260,7 +1338,8 @@ impl ImporterApp {
 
         ui.horizontal(|ui| {
             // Left: progress bar or ready summary
-            let bar_width = (ui.available_width() - 160.0).max(200.0);
+            let right_reserve = if self.copy_state.active { 130.0 } else { 290.0 };
+            let bar_width = (ui.available_width() - right_reserve).max(180.0);
             ui.vertical(|ui| {
                 ui.set_width(bar_width);
                 ui.set_max_width(bar_width);
@@ -1294,7 +1373,12 @@ impl ImporterApp {
                     ui.add(bar);
                     ui.label(
                         RichText::new(format!(
-                            "Copying {} ({}/{}) · {} / {} · {}",
+                            "{} {} ({}/{}) · {} / {} · {}",
+                            if self.copy_state.is_export {
+                                "Exporting"
+                            } else {
+                                "Copying"
+                            },
                             self.copy_state.current_file,
                             self.copy_state.completed_files,
                             self.copy_state.total_files,
@@ -1362,9 +1446,35 @@ impl ImporterApp {
                     } else {
                         ACCENT_AMBER_DIM.gamma_multiply(0.35)
                     })
-                    .min_size(Vec2::new(140.0, 38.0));
+                    .min_size(Vec2::new(132.0, 38.0));
                     if ui.add_enabled(enabled, import_btn).clicked() {
                         self.start_import();
+                    }
+
+                    ui.add_space(6.0);
+
+                    let export_btn = egui::Button::new(
+                        RichText::new("Export JPGs")
+                            .size(13.0)
+                            .color(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }),
+                    )
+                    .fill(BG_CARD)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if enabled { ACCENT_AMBER } else { BORDER_SUBTLE },
+                    ))
+                    .min_size(Vec2::new(124.0, 38.0));
+                    if ui
+                        .add_enabled(enabled, export_btn)
+                        .on_hover_text("Export selected photos as JPG files into a chosen folder")
+                        .clicked()
+                    {
+                        if let Some(dir) = rfd::FileDialog::new()
+                            .set_title("Choose folder for exported JPGs")
+                            .pick_folder()
+                        {
+                            self.start_export_jpgs(dir);
+                        }
                     }
                 }
             });

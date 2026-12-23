@@ -429,3 +429,73 @@ fn decode_via_sips(path: &Path, max_dim: u32) -> Option<DynamicImage> {
 pub fn to_color_image(decoded: &DecodedImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([decoded.width, decoded.height], &decoded.pixels)
 }
+
+/// Converts/exports a photo to a JPEG file at `tmp_jpg_path` (which must end in `.jpg`
+/// for `sips`). For existing JPEGs, copies directly to preserve original data and EXIF.
+/// For RAW and HEIF/TIFF/PNG, uses macOS `sips` (Apple ImageIO) first for accurate color
+/// rendering and metadata preservation, with pure-Rust embedded JPEG / `image` fallback.
+pub fn export_photo_to_jpg(
+    src: &Path,
+    kind: MediaKind,
+    orientation: u32,
+    tmp_jpg_path: &Path,
+    quality: u8,
+) -> Result<(), String> {
+    if let Some(parent) = tmp_jpg_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create output folder: {}", e))?;
+    }
+
+    let q = quality.clamp(50, 100);
+
+    // Existing JPEG: direct copy avoids unnecessary re-compression loss
+    if kind == MediaKind::Jpg {
+        fs::copy(src, tmp_jpg_path).map_err(|e| format!("Copy failed: {}", e))?;
+        return Ok(());
+    }
+
+    // Primary macOS path: Apple ImageIO via `sips`
+    if cfg!(target_os = "macos") {
+        let output = Command::new("/usr/bin/sips")
+            .arg("-s")
+            .arg("format")
+            .arg("jpeg")
+            .arg("-s")
+            .arg("formatOptions")
+            .arg(q.to_string())
+            .arg(src)
+            .arg("--out")
+            .arg(tmp_jpg_path)
+            .output();
+
+        if let Ok(out) = output {
+            if out.status.success() && tmp_jpg_path.exists() {
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(tmp_jpg_path);
+    }
+
+    // Pure-Rust fallback: largest embedded JPEG for RAW, or direct decode for TIFF/PNG
+    let dyn_img = match kind {
+        MediaKind::Raw => {
+            let jpeg_bytes = extract_raw_embedded_jpeg(src, false)
+                .ok_or_else(|| "No embedded JPEG preview found and sips failed".to_string())?;
+            image::load_from_memory(&jpeg_bytes)
+                .map_err(|e| format!("Failed to decode embedded JPEG: {}", e))?
+        }
+        MediaKind::OtherImage => {
+            image::open(src).map_err(|e| format!("Failed to open image: {}", e))?
+        }
+        MediaKind::Jpg => unreachable!(),
+    };
+
+    let oriented = apply_orientation(dyn_img, orientation);
+    let rgb = oriented.to_rgb8();
+    let mut out_file =
+        File::create(tmp_jpg_path).map_err(|e| format!("Failed to create JPEG file: {}", e))?;
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_file, q);
+    encoder
+        .encode_image(&rgb)
+        .map_err(|e| format!("JPEG encode failed: {}", e))?;
+    Ok(())
+}

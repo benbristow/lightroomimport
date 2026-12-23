@@ -1,14 +1,16 @@
 use crate::formats::FolderTemplate;
+use crate::metadata::export_photo_to_jpg;
 use crate::scanner::PhotoItem;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc::Sender,
-    Arc,
+    Arc, Mutex,
 };
 use std::time::Instant;
+use rayon::prelude::*;
 
 #[derive(Debug, Clone)]
 pub struct CopyJob {
@@ -18,6 +20,14 @@ pub struct CopyJob {
     pub event_name: String,
     pub skip_duplicates: bool,
     pub copy_xmp_sidecars: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportJpgJob {
+    pub items: Vec<PhotoItem>,
+    pub output_dir: PathBuf,
+    pub quality: u8,
+    pub skip_existing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -241,4 +251,177 @@ fn unique_dest_path(path: &Path) -> PathBuf {
         }
     }
     path.to_path_buf()
+}
+
+pub fn spawn_export_jpg_worker(
+    job: ExportJpgJob,
+    tx: Sender<CopyEvent>,
+    cancel: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let total_files = job.items.len();
+        let bytes_total: u64 = job.items.iter().map(|i| i.size_bytes).sum();
+
+        if let Err(e) = fs::create_dir_all(&job.output_dir) {
+            let _ = tx.send(CopyEvent::Finished {
+                copied_files: 0,
+                skipped_files: 0,
+                error_files: total_files,
+                cancelled: false,
+                elapsed_secs: start.elapsed().as_secs_f32(),
+                errors: vec![format!("Failed to create output folder: {}", e)],
+            });
+            return;
+        }
+
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .ok();
+
+        let completed_files = AtomicUsize::new(0);
+        let copied_files = AtomicUsize::new(0);
+        let skipped_files = AtomicUsize::new(0);
+        let error_files = AtomicUsize::new(0);
+        let bytes_done = AtomicU64::new(0);
+        let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let rename_lock: Mutex<()> = Mutex::new(());
+
+        let _ = tx.send(CopyEvent::Progress {
+            completed_files: 0,
+            total_files,
+            copied_files: 0,
+            skipped_files: 0,
+            error_files: 0,
+            bytes_done: 0,
+            bytes_total,
+            current_file: format!("Starting ({} workers)…", workers),
+            elapsed_secs: start.elapsed().as_secs_f32(),
+        });
+
+        let process_item = |item: &PhotoItem| {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let stem = item
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("photo");
+            let target = job.output_dir.join(format!("{}.jpg", stem));
+
+            if job.skip_existing && target.exists() {
+                let sk = skipped_files.fetch_add(1, Ordering::Relaxed) + 1;
+                let done = completed_files.fetch_add(1, Ordering::Relaxed) + 1;
+                let b = bytes_done.fetch_add(item.size_bytes, Ordering::Relaxed) + item.size_bytes;
+                let _ = tx.send(CopyEvent::Progress {
+                    completed_files: done,
+                    total_files,
+                    copied_files: copied_files.load(Ordering::Relaxed),
+                    skipped_files: sk,
+                    error_files: error_files.load(Ordering::Relaxed),
+                    bytes_done: b,
+                    bytes_total,
+                    current_file: format!("{}.jpg", stem),
+                    elapsed_secs: start.elapsed().as_secs_f32(),
+                });
+                return;
+            }
+
+            let tmp_path = job
+                .output_dir
+                .join(format!(".{}_{}.part.jpg", stem, item.id));
+            match export_photo_to_jpg(
+                &item.path,
+                item.kind,
+                item.orientation,
+                &tmp_path,
+                job.quality,
+            ) {
+                Ok(()) => {
+                    let rename_res = {
+                        let _guard = rename_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let final_target = if target.exists() && !job.skip_existing {
+                            unique_dest_path(&target)
+                        } else if target.exists() && job.skip_existing {
+                            // Another parallel item (e.g. RAW+JPG pair) wrote this stem first
+                            let _ = fs::remove_file(&tmp_path);
+                            skipped_files.fetch_add(1, Ordering::Relaxed);
+                            let done = completed_files.fetch_add(1, Ordering::Relaxed) + 1;
+                            let b = bytes_done.fetch_add(item.size_bytes, Ordering::Relaxed)
+                                + item.size_bytes;
+                            let _ = tx.send(CopyEvent::Progress {
+                                completed_files: done,
+                                total_files,
+                                copied_files: copied_files.load(Ordering::Relaxed),
+                                skipped_files: skipped_files.load(Ordering::Relaxed),
+                                error_files: error_files.load(Ordering::Relaxed),
+                                bytes_done: b,
+                                bytes_total,
+                                current_file: format!("{}.jpg", stem),
+                                elapsed_secs: start.elapsed().as_secs_f32(),
+                            });
+                            return;
+                        } else {
+                            target
+                        };
+                        fs::rename(&tmp_path, &final_target)
+                    };
+                    if let Err(e) = rename_res {
+                        let _ = fs::remove_file(&tmp_path);
+                        error_files.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut errs) = errors.lock() {
+                            errs.push(format!("{}: {}", item.file_name, e));
+                        }
+                    } else {
+                        copied_files.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    error_files.fetch_add(1, Ordering::Relaxed);
+                    if let Ok(mut errs) = errors.lock() {
+                        errs.push(format!("{}: {}", item.file_name, e));
+                    }
+                }
+            }
+
+            let done = completed_files.fetch_add(1, Ordering::Relaxed) + 1;
+            let b = bytes_done.fetch_add(item.size_bytes, Ordering::Relaxed) + item.size_bytes;
+            let _ = tx.send(CopyEvent::Progress {
+                completed_files: done,
+                total_files,
+                copied_files: copied_files.load(Ordering::Relaxed),
+                skipped_files: skipped_files.load(Ordering::Relaxed),
+                error_files: error_files.load(Ordering::Relaxed),
+                bytes_done: b,
+                bytes_total,
+                current_file: format!("{}.jpg", stem),
+                elapsed_secs: start.elapsed().as_secs_f32(),
+            });
+        };
+
+        if let Some(p) = pool {
+            p.install(|| job.items.par_iter().for_each(process_item));
+        } else {
+            job.items.par_iter().for_each(process_item);
+        }
+
+        let cancelled = cancel.load(Ordering::Relaxed);
+        let errs = errors.into_inner().unwrap_or_default();
+        let _ = tx.send(CopyEvent::Finished {
+            copied_files: copied_files.load(Ordering::Relaxed),
+            skipped_files: skipped_files.load(Ordering::Relaxed),
+            error_files: error_files.load(Ordering::Relaxed),
+            cancelled,
+            elapsed_secs: start.elapsed().as_secs_f32(),
+            errors: errs,
+        });
+    });
 }

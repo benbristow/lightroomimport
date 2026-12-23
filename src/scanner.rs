@@ -154,6 +154,7 @@ pub struct AppSettings {
     pub copy_xmp_sidecars: bool,
     pub auto_eject: bool,
     pub thumb_size: f32,
+    pub jpg_quality: u8,
 }
 
 impl Default for AppSettings {
@@ -166,6 +167,7 @@ impl Default for AppSettings {
             copy_xmp_sidecars: true,
             auto_eject: false,
             thumb_size: 168.0,
+            jpg_quality: 92,
         }
     }
 }
@@ -237,6 +239,11 @@ pub fn load_settings() -> AppSettings {
                     settings.thumb_size = sz.clamp(115.0, 260.0);
                 }
             }
+            "jpg_quality" => {
+                if let Ok(q) = val.parse::<u8>() {
+                    settings.jpg_quality = q.clamp(50, 100);
+                }
+            }
             _ => {}
         }
     }
@@ -265,7 +272,7 @@ pub fn save_settings(settings: &AppSettings) {
         TypeFilter::JpgOnly => "JpgOnly",
     };
     let body = format!(
-        "dest_dir={}\ntemplate={}\ntype_filter={}\nskip_duplicates={}\ncopy_xmp_sidecars={}\nauto_eject={}\nthumb_size={:.0}\n",
+        "dest_dir={}\ntemplate={}\ntype_filter={}\nskip_duplicates={}\ncopy_xmp_sidecars={}\nauto_eject={}\nthumb_size={:.0}\njpg_quality={}\n",
         settings.dest_dir.to_string_lossy(),
         template,
         type_filter,
@@ -273,6 +280,7 @@ pub fn save_settings(settings: &AppSettings) {
         settings.copy_xmp_sidecars,
         settings.auto_eject,
         settings.thumb_size,
+        settings.jpg_quality,
     );
     let _ = fs::write(path, body.as_bytes());
 }

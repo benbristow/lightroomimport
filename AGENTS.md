@@ -13,9 +13,10 @@ A single-binary native Rust (`eframe` / `egui`) macOS desktop app that copies JP
 | `src/main.rs` | Entry point, window config, embedded Dock icon (`with_icon`) |
 | `src/app.rs` | `eframe::App` UI: sidebar, volume rows, thumbnail grid, lightbox modal, bottom progress bar |
 | `src/formats.rs` | RAW/image extension classifier, Lightroom folder templates, unit tests |
-| `src/metadata.rs` | EXIF date/orientation parsing (`kamadak-exif`), embedded JPEG extraction, macOS `sips` fallback |
-| `src/scanner.rs` | `/Volumes` SD card detection, recursive scan, destination persistence, `diskutil eject` helpers |
-| `src/copier.rs` | Background atomic copy worker (`.part` temp file + rename), XMP sidecar copy, progress/cancel |
+| `src/metadata.rs` | EXIF date/orientation parsing (`kamadak-exif`), embedded JPEG extraction, macOS `sips` fallback, JPG export helper |
+| `src/scanner.rs` | `/Volumes` SD card detection (filtering system volumes), recursive scan, settings persistence, `diskutil eject` helpers |
+| `src/copier.rs` | Background atomic copy worker (`.part` temp file + rename), parallel `rayon` JPG export worker, XMP sidecar copy, progress/cancel |
+| `Casks/lightroom-import.rb` | Homebrew cask (auto-updated by `.github/workflows/release.yml`) |
 | `scripts/generate_assets.swift` | Swift/CoreGraphics generator for `AppIcon_1024.png` and `dmg_background.png` |
 | `scripts/package_dmg.sh` | Builds `.icns`, release binary, `.app` bundle, ad-hoc signature, and compressed `.dmg` |
 | `.github/workflows/release.yml` | Auto-versioning release workflow on `main` (Conventional Commits → tag + DMG release) |
@@ -43,8 +44,9 @@ bash -n scripts/package_dmg.sh
 - **Dock icon on macOS:** `eframe` overrides the bundle's `AppIcon.icns` with its default `e` icon unless `ViewportBuilder::with_icon(...)` is passed at startup (`src/main.rs`). Keep `assets/AppIcon_1024.png` tracked so `include_bytes!` always compiles.
 - **Sidebar footer overlap:** Keep the sidebar's middle sections inside a strictly height-bounded `egui::ScrollArea::vertical()` so the pinned `By Ben Bristow · ben.bristow.me` footer never overlaps content when many volumes are mounted.
 - **DMG hidden files:** `scripts/package_dmg.sh` hides `.background` and `.fseventsd` with both `chflags hidden` and `SetFile -a V`, disables/clears fsevents logging (`no_log`), and moves them off-screen (`{2000, 2000}`) in Finder layout.
-- **Destination persistence:** Stored at `~/Library/Application Support/me.bristow.lightroomimport/destination.txt` (via `dirs::config_dir()`).
-- **Eject behavior:** Uses `/usr/sbin/diskutil eject` on a background thread. Auto-eject only runs when the import completes cleanly (`!cancelled && error_files == 0`).
+- **Settings persistence:** Stored at `~/Library/Application Support/me.bristow.lightroomimport/settings.txt` (via `dirs::config_dir()`), with fallback migration from legacy `destination.txt`.
+- **Eject behavior:** Uses `/usr/sbin/diskutil eject` on a background thread. Auto-eject only runs when an **import** (not JPG export) completes cleanly (`!cancelled && error_files == 0`).
+- **Parallel JPG export:** Uses a bounded `rayon` pool (`2..=8` workers) with per-item temp filenames (`.<stem>_<id>.part.jpg`) and a mutex around the final duplicate check + `fs::rename`.
 
 ## Versioning & Releases
 

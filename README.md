@@ -24,7 +24,7 @@ A native Rust macOS desktop app that copies JPG and RAW photos from an SD card i
 
 ## Features (allegedly)
 
-- **SD Card Auto-Detection:** Scans `/Volumes` and highlights volumes with a `DCIM` folder (or pick any folder manually).
+- **SD Card Auto-Detection & Eject:** Scans `/Volumes` (hiding macOS system volumes like `Recovery`), highlights volumes with a `DCIM` folder, auto-refreshes when cards are plugged in or removed, and includes inline manual eject plus optional **Auto-eject SD card after import**.
 - **RAW + JPG Support:** Recognizes most camera RAW formats, including:
   - **OM System / Olympus:** `.ORF`, `.ORI`
   - **Canon:** `.CR2`, `.CR3`, `.CRW`
@@ -47,6 +47,8 @@ A native Rust macOS desktop app that copies JPG and RAW photos from an SD card i
   - `YYYY/MM`
 - **Image Previews & Selection:** Thumbnail grid with parallel embedded-JPEG extraction (plus macOS `sips` fallback), adjustable thumbnail size, format filters (`All`, `RAW + JPG`, `RAW Only`, `JPG Only`), search, Select All/None/RAW/JPG/Invert, duplicate (`IMPORTED`) badges, and a lightbox preview modal with arrow-key navigation.
 - **Copy Engine & Progress Bar:** Streams files to temporary `.part` files and atomically renames them on completion, optional `.XMP` sidecar copy, duplicate skipping, progress bar with ETA, and a cancel button.
+- **Parallel JPG Export:** Export selected photos (RAW, HEIC, TIFF, PNG, or JPG) directly into a chosen folder as `.jpg` files using a bounded `rayon` worker pool (up to 8 threads), macOS `sips` / ImageIO conversion with pure-Rust fallback, configurable **JPG quality (50–100%)**, duplicate skipping, and live progress/cancel.
+- **Saved Preferences:** Automatically remembers your destination folder, folder template, file type filter, checkboxes, thumbnail size, and JPG export quality across launches.
 
 ## Install
 
