@@ -31,6 +31,7 @@ const ACCENT_AMBER_DIM: Color32 = Color32::from_rgb(165, 110, 42);
 const BADGE_RAW: Color32 = Color32::from_rgb(214, 134, 46);
 const BADGE_JPG: Color32 = Color32::from_rgb(76, 138, 204);
 const BADGE_OTHER: Color32 = Color32::from_rgb(112, 128, 144);
+const BADGE_VIDEO: Color32 = Color32::from_rgb(138, 108, 204);
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(235, 237, 242);
 const TEXT_MUTED: Color32 = Color32::from_rgb(148, 154, 166);
 const COLOR_OK: Color32 = Color32::from_rgb(92, 184, 124);
@@ -623,7 +624,9 @@ impl ImporterApp {
         let selected_items: Vec<PhotoItem> = self
             .photos
             .iter()
-            .filter(|p| p.selected && self.type_filter.matches(p.kind))
+            .filter(|p| {
+                p.selected && self.type_filter.matches(p.kind) && p.kind != MediaKind::Video
+            })
             .cloned()
             .collect();
         if selected_items.is_empty() || self.copy_state.active {
@@ -954,6 +957,7 @@ impl ImporterApp {
                 TypeFilter::RawAndJpg,
                 TypeFilter::RawOnly,
                 TypeFilter::JpgOnly,
+                TypeFilter::VideoOnly,
             ] {
                 if ui
                     .radio_value(&mut self.type_filter, filter, filter.label())
@@ -999,7 +1003,7 @@ impl ImporterApp {
             ui.separator();
             ui.add_space(6.0);
             ui.label(
-                RichText::new("RAW: OM System (.ORF/.ORI), Canon, Nikon, Sony, Fujifilm, Panasonic, Leica, DNG, Pentax, Hasselblad, Phase One, Sigma")
+                RichText::new("RAW: OM System (.ORF/.ORI), Canon, Nikon, Sony, Fujifilm, Panasonic, Leica, DNG, Pentax, Hasselblad, Phase One, Sigma · Video: MP4, MOV, MTS/M2TS, AVI, MXF")
                     .size(10.5)
                     .color(TEXT_MUTED),
             );
@@ -1035,6 +1039,10 @@ impl ImporterApp {
             .iter()
             .filter(|&&i| self.photos[i].kind == MediaKind::Jpg)
             .count();
+        let video_count = visible_indices
+            .iter()
+            .filter(|&&i| self.photos[i].kind == MediaKind::Video)
+            .count();
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1057,6 +1065,11 @@ impl ImporterApp {
             if ui.button(format!("JPG ({})", jpg_count)).clicked() {
                 for &i in &visible_indices {
                     self.photos[i].selected = self.photos[i].kind == MediaKind::Jpg;
+                }
+            }
+            if video_count > 0 && ui.button(format!("VID ({})", video_count)).clicked() {
+                for &i in &visible_indices {
+                    self.photos[i].selected = self.photos[i].kind == MediaKind::Video;
                 }
             }
             if ui.button("Invert").clicked() {
@@ -1225,10 +1238,12 @@ impl ImporterApp {
                                     MediaKind::Raw => BADGE_RAW,
                                     MediaKind::Jpg => BADGE_JPG,
                                     MediaKind::OtherImage => BADGE_OTHER,
+                                    MediaKind::Video => BADGE_VIDEO,
                                 };
+                                let badge_w = if item.ext_badge.len() >= 4 { 42.0 } else { 37.0 };
                                 let badge_rect = egui::Rect::from_min_size(
-                                    egui::pos2(rect.right() - 42.0, rect.top() + 5.0),
-                                    Vec2::new(37.0, 17.0),
+                                    egui::pos2(rect.right() - badge_w - 5.0, rect.top() + 5.0),
+                                    Vec2::new(badge_w, 17.0),
                                 );
                                 ui.painter().rect_filled(
                                     badge_rect,
@@ -1329,6 +1344,14 @@ impl ImporterApp {
             .iter()
             .filter(|p| p.selected && self.type_filter.matches(p.kind))
             .count();
+        let selected_image_count = self
+            .photos
+            .iter()
+            .filter(|p| {
+                p.selected && self.type_filter.matches(p.kind) && p.kind != MediaKind::Video
+            })
+            .count();
+        let selected_video_count = selected_count.saturating_sub(selected_image_count);
         let selected_bytes: u64 = self
             .photos
             .iter()
@@ -1403,10 +1426,18 @@ impl ImporterApp {
                     ui.add(egui::ProgressBar::new(frac).fill(color));
                     ui.label(RichText::new(msg).size(11.5).color(color));
                 } else {
+                    let unit = if selected_video_count == 0 {
+                        "photo"
+                    } else if selected_image_count == 0 {
+                        "video"
+                    } else {
+                        "item"
+                    };
                     ui.label(
                         RichText::new(format!(
-                            "Ready to import {} photo{} ({})",
+                            "Ready to import {} {}{} ({})",
                             selected_count,
+                            unit,
                             if selected_count == 1 { "" } else { "s" },
                             human_bytes(selected_bytes)
                         ))
@@ -1453,20 +1484,29 @@ impl ImporterApp {
 
                     ui.add_space(6.0);
 
+                    let export_enabled = selected_image_count > 0;
                     let export_btn = egui::Button::new(
                         RichText::new("Export JPGs")
                             .size(13.0)
-                            .color(if enabled { TEXT_PRIMARY } else { TEXT_MUTED }),
+                            .color(if export_enabled {
+                                TEXT_PRIMARY
+                            } else {
+                                TEXT_MUTED
+                            }),
                     )
                     .fill(BG_CARD)
                     .stroke(Stroke::new(
                         1.0_f32,
-                        if enabled { ACCENT_AMBER } else { BORDER_SUBTLE },
+                        if export_enabled {
+                            ACCENT_AMBER
+                        } else {
+                            BORDER_SUBTLE
+                        },
                     ))
                     .min_size(Vec2::new(124.0, 38.0));
                     if ui
-                        .add_enabled(enabled, export_btn)
-                        .on_hover_text("Export selected photos as JPG files into a chosen folder")
+                        .add_enabled(export_enabled, export_btn)
+                        .on_hover_text("Export selected photos as JPG files into a chosen folder (videos skipped)")
                         .clicked()
                     {
                         if let Some(dir) = rfd::FileDialog::new()
@@ -1669,7 +1709,7 @@ impl ImporterApp {
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(
-                            "Copies JPG and RAW photos (OM System .ORF/.ORI, Canon .CR2/.CR3, Nikon .NEF, Sony .ARW, Fujifilm .RAF, Panasonic .RW2, Leica, DNG, Pentax, Hasselblad, Phase One, Sigma) into a Lightroom Classic-style date folder structure.",
+                            "Copies JPG, camera RAW photos (OM System .ORF/.ORI, Canon .CR2/.CR3, Nikon .NEF, Sony .ARW, Fujifilm .RAF, Panasonic .RW2, Leica, DNG, Pentax, Hasselblad, Phase One, Sigma), and camera video clips (.MP4, .MOV, .MTS/.M2TS, .AVI, .MXF) into a Lightroom Classic-style date folder structure.",
                         )
                         .size(11.5)
                         .color(TEXT_MUTED),

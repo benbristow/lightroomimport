@@ -6,6 +6,7 @@ pub enum MediaKind {
     Raw,
     Jpg,
     OtherImage,
+    Video,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,15 +15,17 @@ pub enum TypeFilter {
     RawAndJpg,
     RawOnly,
     JpgOnly,
+    VideoOnly,
 }
 
 impl TypeFilter {
     pub fn label(self) -> &'static str {
         match self {
-            TypeFilter::All => "All Images",
+            TypeFilter::All => "All Media",
             TypeFilter::RawAndJpg => "RAW + JPG",
             TypeFilter::RawOnly => "RAW Only",
             TypeFilter::JpgOnly => "JPG Only",
+            TypeFilter::VideoOnly => "Video Only",
         }
     }
 
@@ -32,6 +35,7 @@ impl TypeFilter {
             TypeFilter::RawAndJpg => matches!(kind, MediaKind::Raw | MediaKind::Jpg),
             TypeFilter::RawOnly => kind == MediaKind::Raw,
             TypeFilter::JpgOnly => kind == MediaKind::Jpg,
+            TypeFilter::VideoOnly => kind == MediaKind::Video,
         }
     }
 }
@@ -125,9 +129,10 @@ pub struct FormatInfo {
     pub brand: &'static str,
 }
 
-/// Classifies supported image and camera RAW extensions (case-insensitive).
+/// Classifies supported image, camera RAW, and video extensions (case-insensitive).
 /// Covers OM System / Olympus, Canon, Nikon, Sony, Fujifilm, Panasonic/Lumix,
-/// Leica, DNG, Pentax, Hasselblad, Phase One, Sigma, Epson, GoPro, and standard raster formats.
+/// Leica, DNG, Pentax, Hasselblad, Phase One, Sigma, Epson, GoPro, standard raster formats,
+/// and common camera video containers.
 pub fn classify_extension(path: &Path) -> Option<FormatInfo> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let info = match ext.as_str() {
@@ -221,6 +226,31 @@ pub fn classify_extension(path: &Path) -> Option<FormatInfo> {
             kind: MediaKind::OtherImage,
             brand: "PNG",
         },
+        // Camera video formats
+        "mp4" | "m4v" => FormatInfo {
+            kind: MediaKind::Video,
+            brand: "MP4 Video",
+        },
+        "mov" => FormatInfo {
+            kind: MediaKind::Video,
+            brand: "QuickTime Video",
+        },
+        "mts" | "m2ts" => FormatInfo {
+            kind: MediaKind::Video,
+            brand: "AVCHD Video",
+        },
+        "avi" => FormatInfo {
+            kind: MediaKind::Video,
+            brand: "AVI Video",
+        },
+        "mxf" => FormatInfo {
+            kind: MediaKind::Video,
+            brand: "MXF Video",
+        },
+        "mpg" | "mpeg" | "3gp" | "mkv" => FormatInfo {
+            kind: MediaKind::Video,
+            brand: "Video",
+        },
         _ => return None,
     };
     Some(info)
@@ -267,6 +297,16 @@ mod tests {
             classify_extension(Path::new("IMG_0001.JPG")).unwrap().kind,
             MediaKind::Jpg
         );
+        for ext in ["MOV", "mp4", "M4V", "MTS", "m2ts", "AVI", "MXF", "mkv"] {
+            let p = PathBuf::from(format!("CLIP0001.{}", ext));
+            let info = classify_extension(&p).expect("should recognize video");
+            assert_eq!(info.kind, MediaKind::Video, "failed for {}", ext);
+            assert!(TypeFilter::All.matches(info.kind));
+            assert!(TypeFilter::VideoOnly.matches(info.kind));
+            assert!(!TypeFilter::RawAndJpg.matches(info.kind));
+            assert!(!TypeFilter::RawOnly.matches(info.kind));
+            assert!(!TypeFilter::JpgOnly.matches(info.kind));
+        }
         assert!(classify_extension(Path::new("notes.txt")).is_none());
     }
 

@@ -12,8 +12,8 @@ A single-binary native Rust (`eframe` / `egui`) macOS desktop app that copies JP
 | --- | --- |
 | `src/main.rs` | Entry point, window config, embedded Dock icon (`with_icon`) |
 | `src/app.rs` | `eframe::App` UI: sidebar, volume rows, thumbnail grid, lightbox modal, bottom progress bar |
-| `src/formats.rs` | RAW/image extension classifier, Lightroom folder templates, unit tests |
-| `src/metadata.rs` | EXIF date/orientation parsing (`kamadak-exif`), embedded JPEG extraction, macOS `sips` fallback, JPG export helper |
+| `src/formats.rs` | RAW/image/video extension classifier, Lightroom folder templates, unit tests |
+| `src/metadata.rs` | EXIF date/orientation parsing (`kamadak-exif`), embedded JPEG extraction, macOS `sips` fallback, QuickLook video thumbnails (`qlmanage`), JPG export helper |
 | `src/scanner.rs` | `/Volumes` SD card detection (filtering system volumes), recursive scan, settings persistence, `diskutil eject` helpers |
 | `src/copier.rs` | Background atomic copy worker (`.part` temp file + rename), parallel `rayon` JPG export worker, XMP sidecar copy, progress/cancel |
 | `Casks/lightroom-import.rb` | Homebrew cask (auto-updated by `.github/workflows/release.yml`) |
@@ -46,7 +46,8 @@ bash -n scripts/package_dmg.sh
 - **DMG hidden files:** `scripts/package_dmg.sh` hides `.background` and `.fseventsd` with both `chflags hidden` and `SetFile -a V`, disables/clears fsevents logging (`no_log`), and moves them off-screen (`{2000, 2000}`) in Finder layout.
 - **Settings persistence:** Stored at `~/Library/Application Support/me.bristow.lightroomimport/settings.txt` (via `dirs::config_dir()`), with fallback migration from legacy `destination.txt`.
 - **Eject behavior:** Uses `/usr/sbin/diskutil eject` on a background thread. Auto-eject only runs when an **import** (not JPG export) completes cleanly (`!cancelled && error_files == 0`).
-- **Parallel JPG export:** Uses a bounded `rayon` pool (`2..=8` workers) with per-item temp filenames (`.<stem>_<id>.part.jpg`) and a mutex around the final duplicate check + `fs::rename`.
+- **Parallel JPG export:** Uses a bounded `rayon` pool (`2..=8` workers) with per-item temp filenames (`.<stem>_<id>.part.jpg`) and a mutex around the final duplicate check + `fs::rename`. Videos (`MediaKind::Video`) are skipped by JPG export.
+- **Video thumbnails:** Uses macOS QuickLook (`/usr/bin/qlmanage -t -s <max_dim> -o <tmp_dir>`) with automatic temp-dir cleanup and falls back cleanly to a badge placeholder if unavailable.
 
 ## Versioning & Releases
 
@@ -61,3 +62,4 @@ bash -n scripts/package_dmg.sh
 
 - Credit **Ben Bristow (`ben.bristow.me`)** in `Cargo.toml`, `Info.plist`, sidebar footer, and About dialog — keep the window title clean as `"Lightroom Import"`.
 - Keep changes minimal, avoid unnecessary dependencies, and run `cargo test` with zero warnings before finishing.
+- **Always keep `README.md` and `AGENTS.md` updated** whenever adding, changing, or removing features, options, formats, or build/release behavior.

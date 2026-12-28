@@ -111,6 +111,7 @@ pub fn load_preview_image(path: &Path, kind: MediaKind, max_dim: u32, orientatio
                 decode_via_sips(path, max_dim)?
             }
         }
+        MediaKind::Video => decode_video_thumbnail_via_qlmanage(path, max_dim)?,
     };
 
     let oriented = apply_orientation(dyn_img, orientation);
@@ -426,6 +427,59 @@ fn decode_via_sips(path: &Path, max_dim: u32) -> Option<DynamicImage> {
     image::load_from_memory(&bytes?).ok()
 }
 
+/// Uses macOS QuickLook (`qlmanage`) to generate a thumbnail frame for video files.
+fn decode_video_thumbnail_via_qlmanage(path: &Path, max_dim: u32) -> Option<DynamicImage> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "lr_import_vid_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    fs::create_dir_all(&temp_dir).ok()?;
+
+    let status = Command::new("/usr/bin/qlmanage")
+        .arg("-t")
+        .arg("-s")
+        .arg(max_dim.to_string())
+        .arg("-o")
+        .arg(&temp_dir)
+        .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok();
+
+    let mut result = None;
+    if status.map(|s| s.success()).unwrap_or(false) {
+        if let Ok(entries) = fs::read_dir(&temp_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("jpg"))
+                    .unwrap_or(false)
+                {
+                    if let Ok(bytes) = fs::read(&p) {
+                        result = image::load_from_memory(&bytes).ok();
+                        if result.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = fs::remove_dir_all(&temp_dir);
+    result
+}
+
 pub fn to_color_image(decoded: &DecodedImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([decoded.width, decoded.height], &decoded.pixels)
 }
@@ -451,6 +505,9 @@ pub fn export_photo_to_jpg(
     if kind == MediaKind::Jpg {
         fs::copy(src, tmp_jpg_path).map_err(|e| format!("Copy failed: {}", e))?;
         return Ok(());
+    }
+    if kind == MediaKind::Video {
+        return Err("Cannot export video files to JPG".to_string());
     }
 
     // Primary macOS path: Apple ImageIO via `sips`
@@ -486,7 +543,7 @@ pub fn export_photo_to_jpg(
         MediaKind::OtherImage => {
             image::open(src).map_err(|e| format!("Failed to open image: {}", e))?
         }
-        MediaKind::Jpg => unreachable!(),
+        MediaKind::Jpg | MediaKind::Video => unreachable!(),
     };
 
     let oriented = apply_orientation(dyn_img, orientation);

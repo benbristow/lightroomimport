@@ -39,13 +39,14 @@ A native Rust macOS desktop app that copies JPG and RAW photos from an SD card i
   - **Sigma:** `.X3F`
   - **Epson / Minolta / Samsung:** `.ERF`, `.MRW`, `.SRW`
   - Plus `.JPG`/`.JPEG`, `.HEIC`/`.HEIF`, `.TIF`/`.TIFF`, and `.PNG`
+- **Video Import Support:** Recognizes common camera video clips (`.MP4`, `.M4V`, `.MOV`, `.MTS`, `.M2TS`, `.AVI`, `.MXF`, `.MPG`, `.MPEG`, `.3GP`, `.MKV`) with macOS QuickLook (`qlmanage`) thumbnails, a `Video Only` filter, `VID (N)` quick-select button, and purple format badges. Videos are automatically skipped by **Export JPGs**.
 - **Lightroom Classic-Style Folder Templates:**
   - `YYYY/YYYY-MM-DD` *(default)*
   - `YYYY/MM/YYYY-MM-DD`
   - `YYYY/YYYY-MM/YYYY-MM-DD`
   - `YYYY/YYYY-MM-DD_Event`
   - `YYYY/MM`
-- **Image Previews & Selection:** Thumbnail grid with parallel embedded-JPEG extraction (plus macOS `sips` fallback), adjustable thumbnail size, format filters (`All`, `RAW + JPG`, `RAW Only`, `JPG Only`), search, Select All/None/RAW/JPG/Invert, duplicate (`IMPORTED`) badges, and a lightbox preview modal with arrow-key navigation.
+- **Image Previews & Selection:** Thumbnail grid with parallel embedded-JPEG extraction (plus macOS `sips` fallback) and QuickLook video previews, adjustable thumbnail size, format filters (`All Media`, `RAW + JPG`, `RAW Only`, `JPG Only`, `Video Only`), search, Select All/None/RAW/JPG/VID/Invert, duplicate (`IMPORTED`) badges, and a lightbox preview modal with arrow-key navigation.
 - **Copy Engine & Progress Bar:** Streams files to temporary `.part` files and atomically renames them on completion, optional `.XMP` sidecar copy, duplicate skipping, progress bar with ETA, and a cancel button.
 - **Parallel JPG Export:** Export selected photos (RAW, HEIC, TIFF, PNG, or JPG) directly into a chosen folder as `.jpg` files using a bounded `rayon` worker pool (up to 8 threads), macOS `sips` / ImageIO conversion with pure-Rust fallback, configurable **JPG quality (50–100%)**, duplicate skipping, and live progress/cancel.
 - **Saved Preferences:** Automatically remembers your destination folder, folder template, file type filter, checkboxes, thumbnail size, and JPG export quality across launches.

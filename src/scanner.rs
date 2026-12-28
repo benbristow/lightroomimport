@@ -228,6 +228,7 @@ pub fn load_settings() -> AppSettings {
                     "RawAndJpg" => TypeFilter::RawAndJpg,
                     "RawOnly" => TypeFilter::RawOnly,
                     "JpgOnly" => TypeFilter::JpgOnly,
+                    "VideoOnly" => TypeFilter::VideoOnly,
                     _ => settings.type_filter,
                 };
             }
@@ -270,6 +271,7 @@ pub fn save_settings(settings: &AppSettings) {
         TypeFilter::RawAndJpg => "RawAndJpg",
         TypeFilter::RawOnly => "RawOnly",
         TypeFilter::JpgOnly => "JpgOnly",
+        TypeFilter::VideoOnly => "VideoOnly",
     };
     let body = format!(
         "dest_dir={}\ntemplate={}\ntype_filter={}\nskip_duplicates={}\ncopy_xmp_sidecars={}\nauto_eject={}\nthumb_size={:.0}\njpg_quality={}\n",
